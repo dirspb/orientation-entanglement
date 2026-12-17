@@ -407,6 +407,7 @@
     border-color: rgba(155, 140, 255, 0.65);
     color: #ffffff;
   }
+  .chip.span-2 { grid-column: span 2; }
 
   .slider-row {
     display: flex;
@@ -548,6 +549,9 @@
       <button class="chip" data-config="3">3 Axes (XYZ)</button>
       <button class="chip" data-config="2">2 Belts</button>
       <button class="chip" data-config="1">1 Dirac Strip</button>
+      <button class="chip" data-config="2c">2 Cubes</button>
+      <button class="chip" data-config="4c">4 Cubes</button>
+      <button class="chip span-2" data-config="8c">8 Cubes (2×2×2)</button>
     </div>
   </div>
 
@@ -776,7 +780,7 @@
     playing: true,
     angleDeg: 35, // start mid-swirl like the video
     speed: 1.0,
-    config: 6,
+    config: '6',
     axisKey: 'diag',
     palette: 'iridescent',
     profile: 'smooth',
@@ -1196,12 +1200,63 @@
     };
   }
 
-  // ---- Active Ribbons Helper ----
+  // ---- Active Ribbons & Cube Layout Helpers ----
   function getActiveRibbons() {
-    if (state.config === 1) return [ALL_RIBBONS[0]];
-    if (state.config === 2) return [ALL_RIBBONS[0], ALL_RIBBONS[1]];
-    if (state.config === 3) return [ALL_RIBBONS[0], ALL_RIBBONS[2], ALL_RIBBONS[4]];
+    if (state.config === '1') return [ALL_RIBBONS[0]];
+    if (state.config === '2') return [ALL_RIBBONS[0], ALL_RIBBONS[1]];
+    if (state.config === '3') return [ALL_RIBBONS[0], ALL_RIBBONS[2], ALL_RIBBONS[4]];
     return ALL_RIBBONS;
+  }
+
+  function getLayoutConfig() {
+    if (state.config === '2c') {
+      const localR1 = state.outerRadius * 0.50;
+      const sp = localR1; // facing anchors meet and connect at midpoint (0, 0, 0)
+      return {
+        centers: [[-sp, 0, 0], [sp, 0, 0]],
+        cubeHalf: state.cubeHalf * 0.68,
+        outerRadius: localR1,
+        ribbonWidth: state.ribbonWidth * 0.68,
+        ribbonThick: state.ribbonThick * 0.68,
+      };
+    }
+    if (state.config === '4c') {
+      const localR1 = state.outerRadius * 0.44;
+      const sp = localR1; // neighboring anchors meet and connect at shared midpoints
+      return {
+        centers: [[-sp, sp, 0], [sp, sp, 0], [-sp, -sp, 0], [sp, -sp, 0]],
+        cubeHalf: state.cubeHalf * 0.56,
+        outerRadius: localR1,
+        ribbonWidth: state.ribbonWidth * 0.56,
+        ribbonThick: state.ribbonThick * 0.56,
+      };
+    }
+    if (state.config === '8c') {
+      const localR1 = state.outerRadius * 0.36;
+      const sp = localR1; // 2x2x2 cube of cubes with all 12 internal edges connected
+      const centers = [];
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            centers.push([sx * sp, sy * sp, sz * sp]);
+          }
+        }
+      }
+      return {
+        centers,
+        cubeHalf: state.cubeHalf * 0.48,
+        outerRadius: localR1,
+        ribbonWidth: state.ribbonWidth * 0.48,
+        ribbonThick: state.ribbonThick * 0.48,
+      };
+    }
+    return {
+      centers: [[0, 0, 0]],
+      cubeHalf: state.cubeHalf,
+      outerRadius: state.outerRadius,
+      ribbonWidth: state.ribbonWidth,
+      ribbonThick: state.ribbonThick,
+    };
   }
 
   // ---- Main Render Loop ----
@@ -1213,18 +1268,22 @@
     const { u, v } = AXIS_PRESETS[state.axisKey];
     const thetaRad = (state.angleDeg * Math.PI) / 180;
     const N = state.segments;
-    const r0 = state.cubeHalf * 0.90;
-    const r1 = state.outerRadius;
-    const halfW = state.ribbonWidth * 0.5;
-    const halfT = state.ribbonThick * 0.5;
+    const layout = getLayoutConfig();
+    const r0 = layout.cubeHalf * 0.90;
+    const r1 = layout.outerRadius;
+    const halfW = layout.ribbonWidth * 0.5;
+    const halfT = layout.ribbonThick * 0.5;
 
     // Subtle concentric SO(3) shell rings behind the geometry
     if (state.showShells) {
-      drawShellRings(cam, [0.33, 0.66, 1.0]);
+      for (const offset of layout.centers) {
+        drawShellRings(cam, [0.33, 0.66, 1.0], offset, layout.cubeHalf, r1);
+      }
     }
 
     // Collect drawable quads for painter's algorithm sorting
     const quads = [];
+    const anchorMap = state.showAnchors ? new Map() : null;
 
     // 1. Precompute shell quaternions
     const shellQ = new Array(N + 1);
@@ -1238,43 +1297,17 @@
       }
     }
 
-    // 2. Central Cube
+    // 2. Central Cube(s) + Ribbons
     const qCube = shellQ[0];
-    const cubePts = CUBE_VERTS.map(pt => {
-      const scaled = [pt[0] * state.cubeHalf, pt[1] * state.cubeHalf, pt[2] * state.cubeHalf];
+    const baseCubePts = CUBE_VERTS.map(pt => {
+      const scaled = [pt[0] * layout.cubeHalf, pt[1] * layout.cubeHalf, pt[2] * layout.cubeHalf];
       return qRotate(qCube, scaled);
     });
-    for (const face of CUBE_FACES) {
-      const worldN = qRotate(qCube, face.n);
-      const p0 = cubePts[face.idx[0]];
-      const p1 = cubePts[face.idx[1]];
-      const p2 = cubePts[face.idx[2]];
-      const p3 = cubePts[face.idx[3]];
-      const center = [
-        (p0[0]+p1[0]+p2[0]+p3[0]) * 0.25,
-        (p0[1]+p1[1]+p2[1]+p3[1]) * 0.25,
-        (p0[2]+p1[2]+p2[2]+p3[2]) * 0.25,
-      ];
-      // Backface cull cube faces
-      const toCam = [cam.eye[0]-center[0], cam.eye[1]-center[1], cam.eye[2]-center[2]];
-      if (dot3(worldN, toCam) <= 0) continue;
+    const baseCubeNormals = CUBE_FACES.map(face => qRotate(qCube, face.n));
 
-      const pr0 = cam.project(p0), pr1 = cam.project(p1), pr2 = cam.project(p2), pr3 = cam.project(p3);
-      if (!pr0 || !pr1 || !pr2 || !pr3) continue;
-      const avgZ = (pr0.z + pr1.z + pr2.z + pr3.z) * 0.25;
-      const depthFactor = 1.25 - (avgZ / (state.camDist * 2.1)) * 0.65;
-      quads.push({
-        pts: [pr0, pr1, pr2, pr3],
-        z: avgZ,
-        color: shadeColor(worldN, face.id, false, depthFactor, true),
-        stroke: 'rgba(0,0,0,0.22)',
-      });
-    }
-
-    // 3. Ribbons (solid rectangular cross-section: 4 faces per segment)
     const ribbons = getActiveRibbons();
-    for (const rb of ribbons) {
-      // Precompute ring of 4 cross-section corners at each step i
+    // Precompute local ribbon geometry around origin once per frame, then offset per cube center
+    const precomputedRibbons = ribbons.map(rb => {
       const rings = new Array(N + 1);
       const wNorms = new Array(N + 1);
       const tNorms = new Array(N + 1);
@@ -1285,7 +1318,6 @@
         const center = qRotate(q, [rb.dir[0]*r, rb.dir[1]*r, rb.dir[2]*r]);
         const wn = qRotate(q, rb.w);
         const tn = qRotate(q, rb.t);
-        // Slightly flare width near the cube for a clean visual socket, match video
         const wScale = halfW * (0.86 + 0.14 * s);
         const tScale = halfT * (0.95 + 0.05 * s);
         wNorms[i] = wn;
@@ -1297,71 +1329,125 @@
           [center[0] - wn[0]*wScale + tn[0]*tScale, center[1] - wn[1]*wScale + tn[1]*tScale, center[2] - wn[2]*wScale + tn[2]*tScale],
         ];
       }
+      return { rb, rings, wNorms, tNorms };
+    });
 
-      for (let i = 0; i < N; i++) {
-        const a = rings[i];
-        const b = rings[i + 1];
-        const sides = [
-          { idx: [0, 1, 1, 0], n: [-tNorms[i][0], -tNorms[i][1], -tNorms[i][2]], edge: false }, // -T broad face
-          { idx: [2, 3, 3, 2], n: [ tNorms[i][0],  tNorms[i][1],  tNorms[i][2]], edge: false }, // +T broad face
-          { idx: [1, 2, 2, 1], n: [ wNorms[i][0],  wNorms[i][1],  wNorms[i][2]], edge: true  }, // +W side wall
-          { idx: [3, 0, 0, 3], n: [-wNorms[i][0], -wNorms[i][1], -wNorms[i][2]], edge: true  }, // -W side wall
+    for (const offset of layout.centers) {
+      const ox = offset[0], oy = offset[1], oz = offset[2];
+
+      // Cube faces for this center
+      for (let fi = 0; fi < CUBE_FACES.length; fi++) {
+        const face = CUBE_FACES[fi];
+        const worldN = baseCubeNormals[fi];
+        const bp0 = baseCubePts[face.idx[0]];
+        const bp1 = baseCubePts[face.idx[1]];
+        const bp2 = baseCubePts[face.idx[2]];
+        const bp3 = baseCubePts[face.idx[3]];
+        const p0 = [bp0[0]+ox, bp0[1]+oy, bp0[2]+oz];
+        const p1 = [bp1[0]+ox, bp1[1]+oy, bp1[2]+oz];
+        const p2 = [bp2[0]+ox, bp2[1]+oy, bp2[2]+oz];
+        const p3 = [bp3[0]+ox, bp3[1]+oy, bp3[2]+oz];
+        const center = [
+          (p0[0]+p1[0]+p2[0]+p3[0]) * 0.25,
+          (p0[1]+p1[1]+p2[1]+p3[1]) * 0.25,
+          (p0[2]+p1[2]+p2[2]+p3[2]) * 0.25,
         ];
+        const toCam = [cam.eye[0]-center[0], cam.eye[1]-center[1], cam.eye[2]-center[2]];
+        if (dot3(worldN, toCam) <= 0) continue;
 
-        for (const side of sides) {
-          const p0 = a[side.idx[0]];
-          const p1 = a[side.idx[1]];
-          const p2 = b[side.idx[2]];
-          const p3 = b[side.idx[3]];
-          const cx = (p0[0]+p1[0]+p2[0]+p3[0]) * 0.25;
-          const cy = (p0[1]+p1[1]+p2[1]+p3[1]) * 0.25;
-          const cz = (p0[2]+p1[2]+p2[2]+p3[2]) * 0.25;
-
-          // Backface cull with face normal computed from actual twisted quad edges
-          const e1x = p1[0]-p0[0], e1y = p1[1]-p0[1], e1z = p1[2]-p0[2];
-          const e2x = p3[0]-p0[0], e2y = p3[1]-p0[1], e2z = p3[2]-p0[2];
-          let fn = [
-            e1y*e2z - e1z*e2y,
-            e1z*e2x - e1x*e2z,
-            e1x*e2y - e1y*e2x,
-          ];
-          const fl = Math.hypot(fn[0], fn[1], fn[2]) || 1;
-          fn = [fn[0]/fl, fn[1]/fl, fn[2]/fl];
-          // Align face normal with intended outward side normal
-          if (dot3(fn, side.n) < 0) fn = [-fn[0], -fn[1], -fn[2]];
-
-          const toCam = [cam.eye[0]-cx, cam.eye[1]-cy, cam.eye[2]-cz];
-          if (dot3(fn, toCam) <= 0) continue;
-
-          const pr0 = cam.project(p0), pr1 = cam.project(p1), pr2 = cam.project(p2), pr3 = cam.project(p3);
-          if (!pr0 || !pr1 || !pr2 || !pr3) continue;
-          const avgZ = (pr0.z + pr1.z + pr2.z + pr3.z) * 0.25;
-          const distFromOrigin = Math.hypot(cx, cy, cz);
-          const depthFactor = Math.min(1.08, 1.32 - (avgZ / (state.camDist * 2.15)) * 0.72)
-                            * Math.max(0.55, 1.08 - (distFromOrigin / (r1 * 1.45)) * 0.42);
-          const col = shadeColor(fn, rb.id, side.edge, depthFactor, false);
-
-          quads.push({
-            pts: [pr0, pr1, pr2, pr3],
-            z: avgZ,
-            color: col,
-            stroke: col, // eliminates hairline gaps between segments
-          });
-        }
+        const pr0 = cam.project(p0), pr1 = cam.project(p1), pr2 = cam.project(p2), pr3 = cam.project(p3);
+        if (!pr0 || !pr1 || !pr2 || !pr3) continue;
+        const avgZ = (pr0.z + pr1.z + pr2.z + pr3.z) * 0.25;
+        const depthFactor = 1.25 - (avgZ / (state.camDist * 2.1)) * 0.65;
+        quads.push({
+          pts: [pr0, pr1, pr2, pr3],
+          z: avgZ,
+          color: shadeColor(worldN, face.id, false, depthFactor, true),
+          stroke: 'rgba(0,0,0,0.22)',
+        });
       }
 
-      // Outer anchor caps
-      if (state.showAnchors) {
-        const tip = [rb.dir[0]*r1, rb.dir[1]*r1, rb.dir[2]*r1];
-        const pt = cam.project(tip);
-        if (pt) {
-          quads.push({
-            isDot: true,
-            x: pt.x, y: pt.y, z: pt.z - 0.05,
-            r: Math.max(3, 50 / pt.z),
-            color: rb.id === 0 ? '#f9a88b' : rb.id === 1 ? '#6ee7b7' : '#9b8cff',
-          });
+      // Ribbons for this center
+      for (const { rb, rings, wNorms, tNorms } of precomputedRibbons) {
+        for (let i = 0; i < N; i++) {
+          const a = rings[i];
+          const b = rings[i + 1];
+          const sides = [
+            { idx: [0, 1, 1, 0], n: [-tNorms[i][0], -tNorms[i][1], -tNorms[i][2]], edge: false },
+            { idx: [2, 3, 3, 2], n: [ tNorms[i][0],  tNorms[i][1],  tNorms[i][2]], edge: false },
+            { idx: [1, 2, 2, 1], n: [ wNorms[i][0],  wNorms[i][1],  wNorms[i][2]], edge: true  },
+            { idx: [3, 0, 0, 3], n: [-wNorms[i][0], -wNorms[i][1], -wNorms[i][2]], edge: true  },
+          ];
+
+          for (const side of sides) {
+            const ap0 = a[side.idx[0]], ap1 = a[side.idx[1]];
+            const bp2 = b[side.idx[2]], bp3 = b[side.idx[3]];
+            const p0 = [ap0[0]+ox, ap0[1]+oy, ap0[2]+oz];
+            const p1 = [ap1[0]+ox, ap1[1]+oy, ap1[2]+oz];
+            const p2 = [bp2[0]+ox, bp2[1]+oy, bp2[2]+oz];
+            const p3 = [bp3[0]+ox, bp3[1]+oy, bp3[2]+oz];
+            const cx = (p0[0]+p1[0]+p2[0]+p3[0]) * 0.25;
+            const cy = (p0[1]+p1[1]+p2[1]+p3[1]) * 0.25;
+            const cz = (p0[2]+p1[2]+p2[2]+p3[2]) * 0.25;
+
+            const e1x = p1[0]-p0[0], e1y = p1[1]-p0[1], e1z = p1[2]-p0[2];
+            const e2x = p3[0]-p0[0], e2y = p3[1]-p0[1], e2z = p3[2]-p0[2];
+            let fn = [
+              e1y*e2z - e1z*e2y,
+              e1z*e2x - e1x*e2z,
+              e1x*e2y - e1y*e2x,
+            ];
+            const fl = Math.hypot(fn[0], fn[1], fn[2]) || 1;
+            fn = [fn[0]/fl, fn[1]/fl, fn[2]/fl];
+            if (dot3(fn, side.n) < 0) fn = [-fn[0], -fn[1], -fn[2]];
+
+            const toCam = [cam.eye[0]-cx, cam.eye[1]-cy, cam.eye[2]-cz];
+            if (dot3(fn, toCam) <= 0) continue;
+
+            const pr0 = cam.project(p0), pr1 = cam.project(p1), pr2 = cam.project(p2), pr3 = cam.project(p3);
+            if (!pr0 || !pr1 || !pr2 || !pr3) continue;
+            const avgZ = (pr0.z + pr1.z + pr2.z + pr3.z) * 0.25;
+            const distFromCube = Math.hypot(cx - ox, cy - oy, cz - oz);
+            const depthFactor = Math.min(1.08, 1.32 - (avgZ / (state.camDist * 2.15)) * 0.72)
+                              * Math.max(0.55, 1.08 - (distFromCube / (r1 * 1.45)) * 0.42);
+            const col = shadeColor(fn, rb.id, side.edge, depthFactor, false);
+
+            quads.push({
+              pts: [pr0, pr1, pr2, pr3],
+              z: avgZ,
+              color: col,
+              stroke: col,
+            });
+          }
         }
+
+        if (anchorMap) {
+          const tip = [ox + rb.dir[0]*r1, oy + rb.dir[1]*r1, oz + rb.dir[2]*r1];
+          const key = `${Math.round(tip[0]*100)},${Math.round(tip[1]*100)},${Math.round(tip[2]*100)}`;
+          const existing = anchorMap.get(key);
+          if (existing) {
+            existing.shared = true;
+          } else {
+            const pt = cam.project(tip);
+            if (pt) {
+              const dotObj = {
+                isDot: true,
+                x: pt.x, y: pt.y, z: pt.z - 0.05,
+                r: Math.max(2.5, (50 * (layout.cubeHalf / state.cubeHalf)) / pt.z),
+                color: rb.id === 0 ? '#f9a88b' : rb.id === 1 ? '#6ee7b7' : '#9b8cff',
+                shared: false,
+              };
+              anchorMap.set(key, dotObj);
+              quads.push(dotObj);
+            }
+          }
+        }
+      }
+    }
+
+    if (anchorMap) {
+      for (const dotObj of anchorMap.values()) {
+        if (dotObj.shared) dotObj.r *= 1.25;
       }
     }
 
@@ -1396,7 +1482,9 @@
 
     // Optional rotation axis / room axes overlay
     if (state.showAxis && state.mode === 'cycle') {
-      drawAxisArrow(cam, u);
+      for (const offset of layout.centers) {
+        drawAxisArrow(cam, u, offset, r1);
+      }
     }
     const activeKey = state.activeRoomAxis || (state.manualQueue.length ? state.manualQueue[0].axis : null);
     if (state.showRoomAxes || activeKey) {
@@ -1406,10 +1494,9 @@
     updateReadouts(shellQ[0], shellQ[Math.floor(N / 2)]);
   }
 
-  function drawShellRings(cam, fractions) {
+  function drawShellRings(cam, fractions, offset = [0, 0, 0], r0 = state.cubeHalf, r1 = state.outerRadius) {
     const steps = 64;
-    const r0 = state.cubeHalf;
-    const r1 = state.outerRadius;
+    const ox = offset[0], oy = offset[1], oz = offset[2];
     ctx.save();
     ctx.lineWidth = 1;
     for (const f of fractions) {
@@ -1421,7 +1508,7 @@
         for (let i = 0; i <= steps; i++) {
           const ang = (i / steps) * Math.PI * 2;
           const ca = Math.cos(ang) * r, sa = Math.sin(ang) * r;
-          const p = plane === 0 ? [ca, sa, 0] : plane === 1 ? [ca, 0, sa] : [0, ca, sa];
+          const p = plane === 0 ? [ox + ca, oy + sa, oz] : plane === 1 ? [ox + ca, oy, oz + sa] : [ox, oy + ca, oz + sa];
           const pr = cam.project(p);
           if (!pr) { started = false; continue; }
           if (!started) { ctx.moveTo(pr.x, pr.y); started = true; }
@@ -1433,10 +1520,11 @@
     ctx.restore();
   }
 
-  function drawAxisArrow(cam, u) {
-    const len = state.outerRadius * 0.62;
-    const a = cam.project([-u[0]*len, -u[1]*len, -u[2]*len]);
-    const b = cam.project([ u[0]*len,  u[1]*len,  u[2]*len]);
+  function drawAxisArrow(cam, u, offset = [0, 0, 0], r1 = state.outerRadius) {
+    const len = r1 * 0.62;
+    const ox = offset[0], oy = offset[1], oz = offset[2];
+    const a = cam.project([ox - u[0]*len, oy - u[1]*len, oz - u[2]*len]);
+    const b = cam.project([ox + u[0]*len, oy + u[1]*len, oz + u[2]*len]);
     if (!a || !b) return;
     ctx.save();
     ctx.setLineDash([5, 5]);
@@ -1744,7 +1832,7 @@
     });
   }
 
-  wireChips('configGroup', 'config', v => { state.config = parseInt(v, 10); });
+  wireChips('configGroup', 'config', v => { state.config = v; });
   wireChips('axisGroup', 'axis', v => {
     enterCycleMode();
     state.axisKey = v;
