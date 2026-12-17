@@ -765,6 +765,10 @@
     y: document.getElementById('turnY'),
     z: document.getElementById('turnZ'),
   };
+  const roomDials = {};
+  document.querySelectorAll('[data-room-dial]').forEach(dial => {
+    roomDials[dial.dataset.roomDial] = dial;
+  });
 
   // ---- State ----
   const state = {
@@ -999,6 +1003,13 @@
     return qSlerp(chain[i0], chain[i0 + 1], f - i0);
   }
 
+  function syncCycleTurns() {
+    const { u } = AXIS_PRESETS[state.axisKey];
+    state.manualTurns.x = u[0] * state.angleDeg;
+    state.manualTurns.y = u[1] * state.angleDeg;
+    state.manualTurns.z = u[2] * state.angleDeg;
+  }
+
   function syncModeUI() {
     if (state.mode === 'manual') {
       modeBadge.textContent = 'Manual XYZ';
@@ -1011,6 +1022,9 @@
       const deg = state.manualTurns[k];
       const rounded = Math.abs(deg) < 0.05 ? 0 : deg;
       turnReadouts[k].textContent = `${rounded >= 0 && rounded > 0 ? '+' : ''}${rounded.toFixed(0)}°`;
+      if (roomDials[k]) {
+        roomDials[k].style.backgroundPosition = `${(deg / 1.4).toFixed(1)}px 0px`;
+      }
     }
   }
 
@@ -1020,6 +1034,7 @@
       state.playing = false;
       syncPlayIcon();
     }
+    syncCycleTurns();
     const { u, v } = AXIS_PRESETS[state.axisKey];
     const thetaRad = (state.angleDeg * Math.PI) / 180;
     const N = state.segments;
@@ -1029,7 +1044,6 @@
     }
     state.elasticChain[N] = [1, 0, 0, 0];
     state.manualQ = [...state.elasticChain[0]];
-    state.manualTurns = { x: 0, y: 0, z: 0 };
     state.mode = 'manual';
     syncModeUI();
   }
@@ -1039,6 +1053,7 @@
     state.mode = 'cycle';
     state.manualQueue = [];
     state.activeRoomAxis = null;
+    syncCycleTurns();
     syncModeUI();
   }
 
@@ -1546,6 +1561,8 @@
     const piMult = deg / 180;
     angleReadout.textContent = `${deg.toFixed(1)}° (${piMult.toFixed(2)}π)`;
     angleSlider.value = deg;
+    syncCycleTurns();
+    syncModeUI();
 
     // Spinor phase pill
     const distFrom0 = Math.min(deg, 720 - deg);
@@ -1677,7 +1694,7 @@
   document.querySelectorAll('[data-room-dial]').forEach(dial => {
     const axis = dial.dataset.roomDial;
     const defaultText = dial.textContent;
-    let dialDrag = false, prevX = 0, sessionDeg = 0, bgOffset = 0;
+    let dialDrag = false, prevX = 0, sessionDeg = 0;
 
     dial.addEventListener('pointerdown', e => {
       dialDrag = true;
@@ -1695,8 +1712,6 @@
       if (Math.abs(dx) < 0.01) return;
       const deltaDeg = dx * 1.4;
       sessionDeg += deltaDeg;
-      bgOffset += dx;
-      dial.style.backgroundPosition = `${bgOffset.toFixed(1)}px 0px`;
       dial.textContent = `Room ${axis.toUpperCase()}: ${sessionDeg >= 0 ? '+' : ''}${sessionDeg.toFixed(1)}°`;
       applyManualRotation(axis, deltaDeg);
     });
